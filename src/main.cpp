@@ -14,6 +14,9 @@ int main()
 
     std::string command;
     std::getline(std::cin, command);
+
+    if (command == "exit") // exit command should terminate the terminal
+      break;
     std::cout << command << ": command not found" << std::endl;
   }
 }
