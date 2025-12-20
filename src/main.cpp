@@ -5,6 +5,13 @@
 #include <unistd.h>
 #include <cstdlib>
 #include <sstream>
+#include <algorithm>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 std::vector<std::string> splitPath(const std::string &path)
 {
@@ -46,6 +53,7 @@ int main()
   std::cout << std::unitbuf;
   std::cerr << std::unitbuf;
 
+  std::vector<std::string> builtin_cmds = {"exit", "echo", "type"};
   while (1)
   {
 
@@ -65,7 +73,7 @@ int main()
       std::string cmd = command.substr(5);
 
       // Builtins
-      if (cmd == "exit" || cmd == "type" || cmd == "echo")
+      if (std::find(builtin_cmds.begin(), builtin_cmds.end(), cmd) != builtin_cmds.end())
       {
         std::cout << cmd << " is a shell builtin" << std::endl;
         continue;
@@ -97,6 +105,100 @@ int main()
       }
     }
     else
-      std::cout << command << ": command not found" << std::endl;
+    {
+      const char *pathEnv = getenv("PATH");
+      bool found = false;
+
+      std::istringstream iss(command);
+      std::vector<std::string> tokens;
+      std::string token;
+
+      while (iss >> token)
+        tokens.push_back(token);
+
+      if (tokens.empty())
+        continue;
+
+      std::string cmd = tokens[0];
+
+      if (pathEnv)
+      {
+        auto paths = splitPath(pathEnv);
+
+        for (const auto &dir : paths)
+        {
+#ifdef _WIN32
+          std::string fullPath = dir + "\\" + cmd + ".exe";
+#else
+          std::string fullPath = dir + "/" + cmd;
+#endif
+
+          if (!isExecutable(fullPath))
+            continue;
+
+          found = true;
+
+#ifdef _WIN32
+          // ---- Windows execution ----
+          std::string cmdLine;
+          for (const auto &s : tokens)
+          {
+            cmdLine += s + " ";
+          }
+
+          // Create mutable buffer
+          std::vector<char> cmdLineBuf(cmdLine.begin(), cmdLine.end());
+          cmdLineBuf.push_back('\0');
+          STARTUPINFOA si{};
+          PROCESS_INFORMATION pi{};
+          si.cb = sizeof(si);
+
+          if (!CreateProcessA(
+                  nullptr,
+                  cmdLineBuf.data(), // must be mutable
+                  nullptr,
+                  nullptr,
+                  FALSE,
+                  0,
+                  nullptr,
+                  nullptr,
+                  &si,
+                  &pi))
+          {
+            std::cerr << "CreateProcess failed\n";
+          }
+          else
+          {
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+          }
+
+#else
+          // ---- Unix execution ----
+          std::vector<char *> argv;
+          for (auto &s : tokens)
+            argv.push_back(s.data());
+          argv.push_back(nullptr);
+
+          pid_t pid = fork();
+          if (pid == 0)
+          {
+            execv(fullPath.c_str(), argv.data());
+            perror("execv");
+            exit(1);
+          }
+          else
+          {
+            wait(nullptr);
+          }
+#endif
+          break;
+        }
+      }
+
+      if (!found)
+        std::cout << cmd << ": command not found\n";
+    }
   }
 }
