@@ -6,12 +6,14 @@
 #include <cstdlib>
 #include <sstream>
 #include <algorithm>
+#include <filesystem>
 #ifdef _WIN32
 #include <windows.h>
 #else
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
+namespace fs = std::filesystem;
 
 std::vector<std::string> splitPath(const std::string &path)
 {
@@ -53,7 +55,7 @@ int main()
   std::cout << std::unitbuf;
   std::cerr << std::unitbuf;
 
-  std::vector<std::string> builtin_cmds = {"exit", "echo", "type"};
+  std::vector<std::string> builtin_cmds = {"exit", "echo", "type", "pwd"};
   while (1)
   {
 
@@ -103,6 +105,12 @@ int main()
       {
         std::cout << cmd << ": not found" << std::endl;
       }
+    }
+    else if (command.substr(0, 5) == "pwd")
+    {
+      // Print path to current directory
+      fs::path p = fs::current_path();
+      std::cout << p.string() << std::endl;
     }
     else
     {
