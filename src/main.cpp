@@ -55,7 +55,7 @@ int main()
   std::cout << std::unitbuf;
   std::cerr << std::unitbuf;
 
-  std::vector<std::string> builtin_cmds = {"exit", "echo", "type", "pwd"};
+  std::vector<std::string> builtin_cmds = {"exit", "echo", "type", "pwd", "cd"};
   while (1)
   {
 
@@ -106,11 +106,51 @@ int main()
         std::cout << cmd << ": not found" << std::endl;
       }
     }
-    else if (command.substr(0, 5) == "pwd")
+    else if (command.substr(0, 4) == "pwd")
     {
       // Print path to current directory
       fs::path p = fs::current_path();
       std::cout << p.string() << std::endl;
+    }
+    else if (command.substr(0, 2) == "cd")
+    {
+      // cd funcitonality added
+      std::istringstream iss(command);
+      std::string cmd, path;
+      iss >> cmd >> path;
+
+      // Case 1: `cd` with no argument → HOME
+      if (path.empty())
+      {
+        const char *home = std::getenv("HOME");
+        if (!home)
+        {
+          std::cerr << "cd: HOME not set\n";
+        }
+        path = home;
+      }
+
+      // Case 2: `~` expansion
+      if (path[0] == '~')
+      {
+        const char *home = std::getenv("HOME");
+        if (!home)
+        {
+          std::cerr << "cd: HOME not set\n";
+        }
+        path.replace(0, 1, home);
+      }
+
+      try
+      {
+        // Absolute paths → used as-is
+        // Relative paths → resolved against current_path()
+        fs::current_path(path);
+      }
+      catch (const fs::filesystem_error &)
+      {
+        std::cout << "cd: " << path << ": No such file or directory" << std::endl;
+      }
     }
     else
     {
