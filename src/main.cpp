@@ -49,27 +49,39 @@ bool isExecutable(const std::string &path)
   return access(path.c_str(), X_OK) == 0;
 }
 
-void differentiateCmdAndArgs(const std::string &userInput, std::string &userCommand, std::vector<std::string> &userArgs)
+void differentiateCmdAndArgs(const std::string &userInput,
+                             std::string &userCommand,
+                             std::vector<std::string> &userArgs)
 {
   userArgs.clear();
   userCommand.clear();
 
   std::string current;
   bool inSingleQuote = false;
+  bool inDoubleQuote = false;
+
   for (size_t i = 0; i < userInput.size(); ++i)
   {
     char c = userInput[i];
 
-    if (c == '\'')
+    // Single quote toggles only if NOT inside double quotes
+    if (c == '\'' && !inDoubleQuote)
     {
-      // Toggle single-quote mode, do not include quote
       inSingleQuote = !inSingleQuote;
       continue;
     }
 
-    if (std::isspace(static_cast<unsigned char>(c)) && !inSingleQuote)
+    // Double quote toggles only if NOT inside single quotes
+    if (c == '"' && !inSingleQuote)
     {
-      // Argument boundary
+      inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+
+    // Whitespace is delimiter ONLY outside both quotes
+    if (std::isspace(static_cast<unsigned char>(c)) &&
+        !inSingleQuote && !inDoubleQuote)
+    {
       if (!current.empty())
       {
         userArgs.push_back(current);
@@ -83,7 +95,7 @@ void differentiateCmdAndArgs(const std::string &userInput, std::string &userComm
     }
   }
 
-  // Push last token
+  // Push final token
   if (!current.empty())
     userArgs.push_back(current);
 
@@ -93,11 +105,8 @@ void differentiateCmdAndArgs(const std::string &userInput, std::string &userComm
     userCommand = userArgs[0];
     userArgs.erase(userArgs.begin());
   }
-  else
-  {
-    userCommand.clear();
-  }
 }
+
 int main()
 {
   // Flush after every std::cout / std:cerr
