@@ -78,6 +78,15 @@ void differentiateCmdAndArgs(const std::string &userInput,
       continue;
     }
 
+    if(c == '\\' && !inSingleQuote && !inDoubleQuote)
+    {
+      // if c is a backslash '\' and is not in quotes
+      // it will escape any special meaning of next character
+      if(i+1<userInput.size()) current+=userInput[i+1];
+      i++;
+      continue;
+    }
+
     // Whitespace is delimiter ONLY outside both quotes
     if (std::isspace(static_cast<unsigned char>(c)) &&
         !inSingleQuote && !inDoubleQuote)
