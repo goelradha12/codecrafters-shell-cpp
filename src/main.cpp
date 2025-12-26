@@ -78,13 +78,26 @@ void differentiateCmdAndArgs(const std::string &userInput,
       continue;
     }
 
-    if(c == '\\' && !inSingleQuote && !inDoubleQuote)
+    if (c == '\\')
     {
       // if c is a backslash '\' and is not in quotes
       // it will escape any special meaning of next character
-      if(i+1<userInput.size()) current+=userInput[i+1];
-      i++;
-      continue;
+      if (!inSingleQuote && !inDoubleQuote)
+      {
+        if (i + 1 < userInput.size())
+          current += userInput[i + 1];
+        i++;
+        continue;
+      }
+      else if (inDoubleQuote) // if it is in double quotes, it escapes some characters
+      {
+        if (i + 1 < userInput.size() && (userInput[i + 1] == '"' || userInput[i + 1] == '\\'))
+        {
+          current += userInput[i + 1];
+          i++;
+          continue;
+        }
+      }
     }
 
     // Whitespace is delimiter ONLY outside both quotes
