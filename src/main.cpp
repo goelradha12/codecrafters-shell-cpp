@@ -147,7 +147,7 @@ bool extractRedirections(
   {
     const std::string &tok = args[i];
 
-    if (tok == ">" || tok == "1>" || tok == ">>")
+    if (tok == ">" || tok == "1>" || tok == ">>" || tok == "1>>")
     {
       if (i + 1 >= args.size())
       {
@@ -155,9 +155,10 @@ bool extractRedirections(
         return false;
       }
 
+      bool append = (tok == ">>" || tok == "1>>");
       redirs.push_back({1,
                         args[++i],
-                        tok == ">>"});
+                        append});
       continue;
     }
 
