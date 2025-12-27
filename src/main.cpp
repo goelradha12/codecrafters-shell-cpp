@@ -7,12 +7,13 @@
 #include <sstream>
 #include <algorithm>
 #include <filesystem>
+#include <fstream> // REQUIRED for std::ofstream
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include <sys/wait.h>   // wait
-#include <unistd.h>     // dup, dup2, close
-#include <fcntl.h>      // open + O_* flags
+#include <sys/wait.h> // wait
+#include <unistd.h>   // dup, dup2, close
+#include <fcntl.h>    // open + O_* flags
 #endif
 namespace fs = std::filesystem;
 
@@ -141,6 +142,7 @@ bool extractRedirections(
     std::vector<std::string> &args,
     std::vector<Redirection> &redirs)
 {
+  // extract redirection commands from argument list
   std::vector<std::string> cleanedArgs;
 
   for (size_t i = 0; i < args.size(); ++i)
@@ -183,104 +185,55 @@ bool extractRedirections(
   return true;
 }
 
-#ifdef _WIN32
-struct HandleBackup
+struct StreamBackup
 {
-  HANDLE stdoutHandle;
-  HANDLE stderrHandle;
+  std::streambuf *coutBuf;
+  std::streambuf *cerrBuf;
+  std::ofstream outFile;
+  std::ofstream errFile;
 };
 
-HandleBackup applyRedirectionsWindows(const std::vector<Redirection> &redirs)
+StreamBackup applyRedirectionsForBuiltins(const std::vector<Redirection> &redirs)
 {
-  HandleBackup backup;
-  backup.stdoutHandle = GetStdHandle(STD_OUTPUT_HANDLE);
-  backup.stderrHandle = GetStdHandle(STD_ERROR_HANDLE);
+  // this function redirect output 'cout' to a specific file
+  // written to handle >, >> so on
+  StreamBackup backup;
+  backup.coutBuf = std::cout.rdbuf(); // save
+  backup.cerrBuf = std::cerr.rdbuf();
 
-  for (const auto &r : redirs)
+  for (auto &r : redirs)
   {
-    DWORD creation = r.append ? OPEN_ALWAYS : CREATE_ALWAYS;
-
-    HANDLE hFile = CreateFileA(
-        r.filePath.c_str(),
-        GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        nullptr,
-        creation,
-        FILE_ATTRIBUTE_NORMAL,
-        nullptr);
-
-    if (hFile == INVALID_HANDLE_VALUE)
+    if (r.targetFd == 1) // stdout
     {
-      std::cerr << "Cannot open file: " << r.filePath << "\n";
-      break;
+      backup.outFile.open(r.filePath, r.append ? std::ios::app : std::ios::trunc);
+      if (!backup.outFile)
+      {
+        std::cerr << "Cannot open file: " << r.filePath << "\n";
+        continue;
+      }
+      std::cout.rdbuf(backup.outFile.rdbuf());
     }
-
-    if (r.append)
-      SetFilePointer(hFile, 0, nullptr, FILE_END);
-
-    if (r.targetFd == 1)
-      SetStdHandle(STD_OUTPUT_HANDLE, hFile);
-    else if (r.targetFd == 2)
-      SetStdHandle(STD_ERROR_HANDLE, hFile);
+    else if (r.targetFd == 2) // stderr
+    {
+      backup.errFile.open(r.filePath, r.append ? std::ios::app : std::ios::trunc);
+      if (!backup.errFile)
+      {
+        std::cerr << "Cannot open file: " << r.filePath << "\n";
+        continue;
+      }
+      std::cerr.rdbuf(backup.errFile.rdbuf());
+    }
   }
 
   return backup;
 }
 
-void restoreRedirectionsWindows(const HandleBackup &backup)
+void restoreRedirectionsForBuiltins(StreamBackup &backup)
 {
-  SetStdHandle(STD_OUTPUT_HANDLE, backup.stdoutHandle);
-  SetStdHandle(STD_ERROR_HANDLE, backup.stderrHandle);
+  // this restore output redirection to original terminal
+  std::cout.rdbuf(backup.coutBuf);
+  std::cerr.rdbuf(backup.cerrBuf);
 }
-
-#else
-struct FdBackup
-{
-  int stdoutFd = -1;
-  int stderrFd = -1;
-};
-
-FdBackup applyRedirectionsUnix(const std::vector<Redirection> &redirs)
-{
-  FdBackup backup;
-
-  backup.stdoutFd = dup(STDOUT_FILENO);
-  backup.stderrFd = dup(STDERR_FILENO);
-
-  for (const auto &r : redirs)
-  {
-    int flags = O_WRONLY | O_CREAT |
-                (r.append ? O_APPEND : O_TRUNC);
-
-    int fd = open(r.filePath.c_str(), flags, 0644);
-    if (fd < 0)
-    {
-      perror(r.filePath.c_str());
-      break;
-    }
-
-    dup2(fd, r.targetFd);
-    close(fd);
-  }
-
-  return backup;
-}
-
-void restoreRedirectionsUnix(const FdBackup &backup)
-{
-  if (backup.stdoutFd != -1)
-  {
-    dup2(backup.stdoutFd, STDOUT_FILENO);
-    close(backup.stdoutFd);
-  }
-  if (backup.stderrFd != -1)
-  {
-    dup2(backup.stderrFd, STDERR_FILENO);
-    close(backup.stderrFd);
-  }
-}
-
-#endif
 
 int main()
 {
@@ -314,19 +267,17 @@ int main()
       break;
     else if (userCommand == "echo") // echo userInput printing values
     {
-#ifdef _WIN32
-      auto backup = applyRedirectionsWindows(redirections);
-#else
-      auto backup = applyRedirectionsUnix(redirections);
-#endif
-      for (auto x : userArgs)
-        std::cout << x << " ";
+      auto backup = applyRedirectionsForBuiltins(redirections);
+
+      for (size_t i = 0; i < userArgs.size(); ++i)
+      {
+        std::cout << userArgs[i];
+        if (i + 1 < userArgs.size())
+          std::cout << " ";
+      }
       std::cout << std::endl;
-#ifdef _WIN32
-      restoreRedirectionsWindows(backup);
-#else
-      restoreRedirectionsUnix(backup);
-#endif
+
+      restoreRedirectionsForBuiltins(backup);
       continue;
     }
     else if (userCommand == "type")
@@ -365,25 +316,23 @@ int main()
     }
     else if (userCommand == "pwd")
     {
-      // Print path to current directory
-#ifdef _WIN32
-      auto backup = applyRedirectionsWindows(redirections);
-      std::cout << fs::current_path().string() << std::endl;
-      restoreRedirectionsWindows(backup);
-#else
-      auto backup = applyRedirectionsUnix(redirections);
-      std::cout << fs::current_path().string() << std::endl;
-      restoreRedirectionsUnix(backup);
-#endif
+      auto backup = applyRedirectionsForBuiltins(redirections);
+
+      try
+      {
+        std::cout << std::filesystem::current_path().string() << std::endl;
+      }
+      catch (...)
+      {
+        std::cerr << "pwd: error retrieving current directory\n";
+      }
+
+      restoreRedirectionsForBuiltins(backup);
       continue;
     }
     else if (userCommand == "cd")
-    {
-#ifdef _WIN32
-      auto backup = applyRedirectionsWindows(redirections);
-#else
-      auto backup = applyRedirectionsUnix(redirections);
-#endif
+    { 
+      auto backup = applyRedirectionsForBuiltins(redirections);
       std::string path;
 
       // Case 1: cd with no arguments → HOME
@@ -419,13 +368,9 @@ int main()
       }
       catch (const fs::filesystem_error &)
       {
-        std::cout << "cd: " << path << ": No such file or directory" << std::endl;
+        std::cerr << "cd: " << path << ": No such file or directory" << std::endl;
       }
-#ifdef _WIN32
-      restoreRedirectionsWindows(backup);
-#else
-      restoreRedirectionsUnix(backup);
-#endif
+      restoreRedirectionsForBuiltins(backup);
       continue;
     }
     else
