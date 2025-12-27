@@ -10,10 +10,18 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include <sys/wait.h>
-#include <unistd.h>
+#include <sys/wait.h>   // wait
+#include <unistd.h>     // dup, dup2, close
+#include <fcntl.h>      // open + O_* flags
 #endif
 namespace fs = std::filesystem;
+
+struct Redirection
+{
+  int targetFd; // 1 or 2
+  std::string filePath;
+  bool append; // true for >> or 2>>
+};
 
 std::vector<std::string> splitPath(const std::string &path)
 {
@@ -129,6 +137,150 @@ void differentiateCmdAndArgs(const std::string &userInput,
   }
 }
 
+bool extractRedirections(
+    std::vector<std::string> &args,
+    std::vector<Redirection> &redirs)
+{
+  std::vector<std::string> cleanedArgs;
+
+  for (size_t i = 0; i < args.size(); ++i)
+  {
+    const std::string &tok = args[i];
+
+    if (tok == ">" || tok == "1>" || tok == ">>")
+    {
+      if (i + 1 >= args.size())
+      {
+        std::cerr << "syntax error near unexpected token `" << tok << "`\n";
+        return false;
+      }
+
+      redirs.push_back({1,
+                        args[++i],
+                        tok == ">>"});
+      continue;
+    }
+
+    if (tok == "2>" || tok == "2>>")
+    {
+      if (i + 1 >= args.size())
+      {
+        std::cerr << "syntax error near unexpected token `" << tok << "`\n";
+        return false;
+      }
+
+      redirs.push_back({2,
+                        args[++i],
+                        tok == "2>>"});
+      continue;
+    }
+
+    cleanedArgs.push_back(tok);
+  }
+
+  args = std::move(cleanedArgs);
+  return true;
+}
+
+#ifdef _WIN32
+struct HandleBackup
+{
+  HANDLE stdoutHandle;
+  HANDLE stderrHandle;
+};
+
+HandleBackup applyRedirectionsWindows(const std::vector<Redirection> &redirs)
+{
+  HandleBackup backup;
+  backup.stdoutHandle = GetStdHandle(STD_OUTPUT_HANDLE);
+  backup.stderrHandle = GetStdHandle(STD_ERROR_HANDLE);
+
+  for (const auto &r : redirs)
+  {
+    DWORD creation = r.append ? OPEN_ALWAYS : CREATE_ALWAYS;
+
+    HANDLE hFile = CreateFileA(
+        r.filePath.c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        creation,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+
+    if (hFile == INVALID_HANDLE_VALUE)
+    {
+      std::cerr << "Cannot open file: " << r.filePath << "\n";
+      break;
+    }
+
+    if (r.append)
+      SetFilePointer(hFile, 0, nullptr, FILE_END);
+
+    if (r.targetFd == 1)
+      SetStdHandle(STD_OUTPUT_HANDLE, hFile);
+    else if (r.targetFd == 2)
+      SetStdHandle(STD_ERROR_HANDLE, hFile);
+  }
+
+  return backup;
+}
+
+void restoreRedirectionsWindows(const HandleBackup &backup)
+{
+  SetStdHandle(STD_OUTPUT_HANDLE, backup.stdoutHandle);
+  SetStdHandle(STD_ERROR_HANDLE, backup.stderrHandle);
+}
+
+#else
+struct FdBackup
+{
+  int stdoutFd = -1;
+  int stderrFd = -1;
+};
+
+FdBackup applyRedirectionsUnix(const std::vector<Redirection> &redirs)
+{
+  FdBackup backup;
+
+  backup.stdoutFd = dup(STDOUT_FILENO);
+  backup.stderrFd = dup(STDERR_FILENO);
+
+  for (const auto &r : redirs)
+  {
+    int flags = O_WRONLY | O_CREAT |
+                (r.append ? O_APPEND : O_TRUNC);
+
+    int fd = open(r.filePath.c_str(), flags, 0644);
+    if (fd < 0)
+    {
+      perror(r.filePath.c_str());
+      break;
+    }
+
+    dup2(fd, r.targetFd);
+    close(fd);
+  }
+
+  return backup;
+}
+
+void restoreRedirectionsUnix(const FdBackup &backup)
+{
+  if (backup.stdoutFd != -1)
+  {
+    dup2(backup.stdoutFd, STDOUT_FILENO);
+    close(backup.stdoutFd);
+  }
+  if (backup.stderrFd != -1)
+  {
+    dup2(backup.stderrFd, STDERR_FILENO);
+    close(backup.stderrFd);
+  }
+}
+
+#endif
+
 int main()
 {
   // Flush after every std::cout / std:cerr
@@ -150,17 +302,31 @@ int main()
     std::vector<std::string> userArgs;
     differentiateCmdAndArgs(userInput, userCommand, userArgs); // function to add required in these strings
 
+    std::vector<Redirection> redirections;
+    extractRedirections(userArgs, redirections);
+
     // std::cout<<userInput<< userCommand<<std::endl;
-    // for(auto x: userArgs)
-    // std::cout<<x<<" ;";
+    // for(auto x: redirections)
+    // std::cout<<x.append<<" "<<x.filePath<<" "<<x.targetFd<<";";
 
     if (userCommand == "exit") // exit userInput should terminate the terminal
       break;
     else if (userCommand == "echo") // echo userInput printing values
     {
+#ifdef _WIN32
+      auto backup = applyRedirectionsWindows(redirections);
+#else
+      auto backup = applyRedirectionsUnix(redirections);
+#endif
       for (auto x : userArgs)
         std::cout << x << " ";
       std::cout << std::endl;
+#ifdef _WIN32
+      restoreRedirectionsWindows(backup);
+#else
+      restoreRedirectionsUnix(backup);
+#endif
+      continue;
     }
     else if (userCommand == "type")
     {
@@ -199,11 +365,24 @@ int main()
     else if (userCommand == "pwd")
     {
       // Print path to current directory
-      fs::path p = fs::current_path();
-      std::cout << p.string() << std::endl;
+#ifdef _WIN32
+      auto backup = applyRedirectionsWindows(redirections);
+      std::cout << fs::current_path().string() << std::endl;
+      restoreRedirectionsWindows(backup);
+#else
+      auto backup = applyRedirectionsUnix(redirections);
+      std::cout << fs::current_path().string() << std::endl;
+      restoreRedirectionsUnix(backup);
+#endif
+      continue;
     }
     else if (userCommand == "cd")
     {
+#ifdef _WIN32
+      auto backup = applyRedirectionsWindows(redirections);
+#else
+      auto backup = applyRedirectionsUnix(redirections);
+#endif
       std::string path;
 
       // Case 1: cd with no arguments → HOME
@@ -241,6 +420,12 @@ int main()
       {
         std::cout << "cd: " << path << ": No such file or directory" << std::endl;
       }
+#ifdef _WIN32
+      restoreRedirectionsWindows(backup);
+#else
+      restoreRedirectionsUnix(backup);
+#endif
+      continue;
     }
     else
     {
@@ -280,26 +465,74 @@ int main()
           PROCESS_INFORMATION pi{};
           si.cb = sizeof(si);
 
-          if (!CreateProcessA(
-                  nullptr,
-                  cmdLineBuf.data(),
-                  nullptr,
-                  nullptr,
-                  FALSE,
-                  0,
-                  nullptr,
-                  nullptr,
-                  &si,
-                  &pi))
+          // Default handles
+          si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+          si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+
+          std::vector<HANDLE> openedHandles;
+          bool redirFailed = false;
+
+          // Apply redirections
+          for (const auto &r : redirections)
           {
-            std::cerr << "CreateProcess failed\n";
+            DWORD creation = r.append ? OPEN_ALWAYS : CREATE_ALWAYS;
+
+            HANDLE hFile = CreateFileA(
+                r.filePath.c_str(),
+                GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                nullptr,
+                creation,
+                FILE_ATTRIBUTE_NORMAL,
+                nullptr);
+
+            if (hFile == INVALID_HANDLE_VALUE)
+            {
+              std::cerr << "Cannot open file: " << r.filePath << "\n";
+              redirFailed = true;
+              break;
+            }
+
+            if (r.append)
+              SetFilePointer(hFile, 0, nullptr, FILE_END);
+
+            if (r.targetFd == 1)
+              si.hStdOutput = hFile;
+            else if (r.targetFd == 2)
+              si.hStdError = hFile;
+
+            openedHandles.push_back(hFile);
           }
-          else
+
+          if (!redirFailed)
           {
-            WaitForSingleObject(pi.hProcess, INFINITE);
-            CloseHandle(pi.hProcess);
-            CloseHandle(pi.hThread);
+            si.dwFlags |= STARTF_USESTDHANDLES;
+
+            if (!CreateProcessA(
+                    nullptr,
+                    cmdLineBuf.data(),
+                    nullptr,
+                    nullptr,
+                    TRUE, // inherit handles
+                    0,
+                    nullptr,
+                    nullptr,
+                    &si,
+                    &pi))
+            {
+              std::cerr << "CreateProcess failed\n";
+            }
+            else
+            {
+              WaitForSingleObject(pi.hProcess, INFINITE);
+              CloseHandle(pi.hProcess);
+              CloseHandle(pi.hThread);
+            }
           }
+
+          // Cleanup
+          for (HANDLE h : openedHandles)
+            CloseHandle(h);
 
 #else
           // -------- Unix execution --------
@@ -314,6 +547,28 @@ int main()
           pid_t pid = fork();
           if (pid == 0)
           {
+            // ----- APPLY REDIRECTIONS -----
+            for (const auto &r : redirections)
+            {
+              int flags = O_WRONLY | O_CREAT |
+                          (r.append ? O_APPEND : O_TRUNC);
+
+              int fd = open(r.filePath.c_str(), flags, 0644);
+              if (fd < 0)
+              {
+                perror(r.filePath.c_str());
+                _exit(1);
+              }
+
+              if (dup2(fd, r.targetFd) < 0)
+              {
+                perror("dup2");
+                _exit(1);
+              }
+
+              close(fd);
+            }
+
             execv(fullPath.c_str(), argv.data());
             perror("execv");
             _exit(1);
