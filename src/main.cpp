@@ -65,12 +65,30 @@ bool isExecutable(const std::string &path)
   return access(path.c_str(), X_OK) == 0;
 }
 
-void collectPathMatches(const std::string &prefix,
-                        std::vector<std::string> &matches)
+std::string longestCommonPrefix(const std::vector<std::string> &v)
 {
+  if (v.empty())
+    return "";
+
+  std::string prefix = v[0];
+  for (size_t i = 1; i < v.size(); i++)
+  {
+    size_t j = 0;
+    while (j < prefix.size() && j < v[i].size() && prefix[j] == v[i][j])
+      j++;
+    prefix = prefix.substr(0, j);
+    if (prefix.empty())
+      break;
+  }
+  return prefix;
+}
+
+std::vector<std::string> findExecutablesInPATH(const std::string &prefix)
+{
+  std::vector<std::string> matches;
   const char *pathEnv = getenv("PATH");
   if (!pathEnv)
-    return;
+    return matches;
 
   for (const auto &dir : splitPath(pathEnv))
   {
@@ -81,7 +99,7 @@ void collectPathMatches(const std::string &prefix,
     struct dirent *entry;
     while ((entry = readdir(dp)) != nullptr)
     {
-      std::string name(entry->d_name);
+      std::string name = entry->d_name;
       if (name.rfind(prefix, 0) == 0)
       {
         std::string full = dir + "/" + name;
@@ -91,6 +109,7 @@ void collectPathMatches(const std::string &prefix,
     }
     closedir(dp);
   }
+  return matches;
 }
 
 void differentiateCmdAndArgs(const std::string &userInput,
@@ -283,19 +302,41 @@ char *command_generator(const char *text, int state)
 
     std::string prefix(text);
 
-    // built-ins
+    /* ---- Builtins ---- */
     for (const auto &cmd : builtin_cmds)
     {
       if (cmd.rfind(prefix, 0) == 0)
         matches.push_back(cmd);
     }
 
-    // external executables
-    collectPathMatches(prefix, matches);
+    /* ---- PATH executables ---- */
+    const char *pathEnv = getenv("PATH");
+    if (pathEnv)
+    {
+      for (const auto &dir : splitPath(pathEnv))
+      {
+        DIR *dp = opendir(dir.c_str());
+        if (!dp)
+          continue;
 
+        struct dirent *entry;
+        while ((entry = readdir(dp)) != nullptr)
+        {
+          std::string name = entry->d_name;
+          if (name.rfind(prefix, 0) == 0)
+          {
+            std::string full = dir + "/" + name;
+            if (isExecutable(full))
+              matches.push_back(name);
+          }
+        }
+        closedir(dp);
+      }
+    }
+
+    /* ---- Remove duplicates ---- */
     std::sort(matches.begin(), matches.end());
-    matches.erase(std::unique(matches.begin(), matches.end()),
-                  matches.end());
+    matches.erase(std::unique(matches.begin(), matches.end()), matches.end());
   }
 
   if (index >= matches.size())
@@ -306,58 +347,112 @@ char *command_generator(const char *text, int state)
 
 char **command_completion(const char *text, int start, int end)
 {
-  rl_attempted_completion_over = 1;
+    static bool tabPressedOnce = false;
 
-  std::string prefix(text);
-  tab_count = (prefix == last_prefix) ? tab_count + 1 : 1;
-  last_prefix = prefix;
+    rl_attempted_completion_over = 1;  // tells readline we handle everything
 
-  std::vector<std::string> matches;
+    std::string prefix(text);
+    std::vector<std::string> matches;
 
-  // built-ins
-  for (const auto &cmd : builtin_cmds)
-    if (cmd.rfind(prefix, 0) == 0)
-      matches.push_back(cmd);
+    // -------- Builtin commands --------
+    for (const auto &cmd : builtin_cmds)
+        if (cmd.rfind(prefix, 0) == 0)
+            matches.push_back(cmd);
 
-  // PATH executables
-  collectPathMatches(prefix, matches); // send text to find and get all matches to it
+    // -------- PATH executables --------
+    const char *pathEnv = getenv("PATH");
+    if (pathEnv)
+    {
+        for (const auto &dir : splitPath(pathEnv))
+        {
+            if (!std::filesystem::exists(dir))
+                continue;
 
-  std::sort(matches.begin(), matches.end());
-  matches.erase(std::unique(matches.begin(), matches.end()),
-                matches.end());
+            for (const auto &entry : std::filesystem::directory_iterator(dir))
+            {
+                if (!entry.is_regular_file())
+                    continue;
 
-  if (matches.empty())
+                std::string name = entry.path().filename().string();
+                if (name.rfind(prefix, 0) == 0 && isExecutable(entry.path().string()))
+                    matches.push_back(name);
+            }
+        }
+    }
+
+    if (matches.empty())
+    {
+        std::cout << '\a' << std::flush; // beep
+        tabPressedOnce = false;
+        return nullptr;
+    }
+
+    // Remove duplicates and sort
+    std::sort(matches.begin(), matches.end());
+    matches.erase(std::unique(matches.begin(), matches.end()), matches.end());
+
+    std::string lcp = longestCommonPrefix(matches);
+
+    // -------- Single match --------
+    if (matches.size() == 1)
+    {
+        std::string completed = matches[0];
+
+        // Append space only if user typed full match
+            completed += " ";
+
+        std::string before = std::string(rl_line_buffer, start);
+        std::string after  = std::string(rl_line_buffer + end);
+
+        std::string newLine = before + completed + after;
+        rl_replace_line(newLine.c_str(), 0);
+        rl_point = before.size() + completed.size();
+        rl_redisplay();
+
+        tabPressedOnce = false;
+        return nullptr;
+    }
+
+    // -------- Extend token if possible (LCP) --------
+    if (lcp.size() > prefix.size())
+    {
+        std::string before = std::string(rl_line_buffer, start);
+        std::string after  = std::string(rl_line_buffer + end);
+
+        std::string newLine = before + lcp + after;
+        rl_replace_line(newLine.c_str(), 0);
+        rl_point = before.size() + lcp.size();
+        rl_redisplay();
+
+        tabPressedOnce = false;
+        return nullptr;
+    }
+
+    // -------- Ambiguous: first TAB rings bell --------
+    if (!tabPressedOnce)
+    {
+        std::cout << '\a' << std::flush; // beep
+        tabPressedOnce = true;
+        return nullptr;
+    }
+
+    // -------- Second TAB: print options --------
+    std::cout << "\n";
+    for (size_t i = 0; i < matches.size(); ++i)
+    {
+        std::cout << matches[i];
+        if (i + 1 < matches.size())
+            std::cout << "  ";
+    }
+    std::cout << "\n";
+
+    rl_on_new_line();
+    rl_redisplay();
+
+    tabPressedOnce = false;
     return nullptr;
-
-  // ✅ SINGLE MATCH → autocomplete
-  if (matches.size() == 1)
-  {
-    tab_count = 0;
-    char **result = (char **)malloc(sizeof(char *) * 2);
-    result[0] = strdup(matches[0].c_str());
-    result[1] = nullptr;
-    return result;
-  }
-
-  // MULTIPLE MATCHES
-  if (tab_count == 1)
-  {
-    std::cout << "\x07" << std::flush;
-    return nullptr;
-  }
-
-  // SECOND TAB → print list
-  std::cout << "\n";
-  for (const auto &m : matches)
-    std::cout << m << "  ";
-  std::cout << "\n";
-
-  rl_on_new_line();
-  rl_replace_line(prefix.c_str(), 0);
-  rl_redisplay();
-
-  return nullptr;
 }
+
 
 int main()
 {
