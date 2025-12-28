@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream> // REQUIRED for std::ofstream
+#include <readline/readline.h>
+#include <readline/history.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -247,8 +249,12 @@ int main()
 
     std::cout << "$ ";
 
-    std::string userInput;
-    std::getline(std::cin, userInput);
+    
+    // using readline instead of getline, to handle key binding: special characters
+    // std::getline(std::cin, userInput);
+    char* input = readline("");
+    std::string userInput(input);  
+    free(input);
 
     // handle single quotes in the userInput
     // differentiate command and arguments
