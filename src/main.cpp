@@ -18,6 +18,7 @@
 #include <fcntl.h>    // open + O_* flags
 #endif
 namespace fs = std::filesystem;
+const std::vector<std::string> builtin_cmds = {"exit", "echo", "type", "pwd", "cd"};
 
 struct Redirection
 {
@@ -237,13 +238,43 @@ void restoreRedirectionsForBuiltins(StreamBackup &backup)
   std::cerr.rdbuf(backup.cerrBuf);
 }
 
+char *command_generator(const char *text, int state) {
+  // ref: https://prateek.page/post/gnu-readline-for-tab-autocomplete-and-bash-like-history/
+  static std::vector<std::string> matches;
+  static size_t match_index = 0;
+
+  if (state == 0) {
+    matches.clear();
+    match_index = 0;
+
+    std::string textstr(text);
+    for (auto word : builtin_cmds) {
+      if (word.size() >= textstr.size() &&
+          word.compare(0, textstr.size(), textstr) == 0) {
+        matches.push_back(word);
+      }
+    }
+  }
+
+  if (match_index >= matches.size()) {
+    return nullptr;
+  } else {
+    return strdup(matches[match_index++].c_str());
+  }
+}
+
+char **command_completion(const char *text, int start, int end) {
+  rl_attempted_completion_over = 1; // don't go further with defaults of readline tab handling
+  return rl_completion_matches(text, command_generator); // automatically send required params to above functions
+}
+
+
 int main()
 {
   // Flush after every std::cout / std:cerr
   std::cout << std::unitbuf;
   std::cerr << std::unitbuf;
 
-  std::vector<std::string> builtin_cmds = {"exit", "echo", "type", "pwd", "cd"};
   while (1)
   {
 
@@ -252,6 +283,7 @@ int main()
     
     // using readline instead of getline, to handle key binding: special characters
     // std::getline(std::cin, userInput);
+    rl_attempted_completion_function = command_completion; // on tab, set default function as our own
     char* input = readline("");
     std::string userInput(input);  
     free(input);
