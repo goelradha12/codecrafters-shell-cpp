@@ -347,112 +347,111 @@ char *command_generator(const char *text, int state)
 
 char **command_completion(const char *text, int start, int end)
 {
-    static bool tabPressedOnce = false;
+  static bool tabPressedOnce = false;
 
-    rl_attempted_completion_over = 1;  // tells readline we handle everything
+  rl_attempted_completion_over = 1; // tells readline we handle everything
 
-    std::string prefix(text);
-    std::vector<std::string> matches;
+  std::string prefix(text);
+  std::vector<std::string> matches;
 
-    // -------- Builtin commands --------
-    for (const auto &cmd : builtin_cmds)
-        if (cmd.rfind(prefix, 0) == 0)
-            matches.push_back(cmd);
+  // -------- Builtin commands --------
+  for (const auto &cmd : builtin_cmds)
+    if (cmd.rfind(prefix, 0) == 0)
+      matches.push_back(cmd);
 
-    // -------- PATH executables --------
-    const char *pathEnv = getenv("PATH");
-    if (pathEnv)
+  // -------- PATH executables --------
+  const char *pathEnv = getenv("PATH");
+  if (pathEnv)
+  {
+    for (const auto &dir : splitPath(pathEnv))
     {
-        for (const auto &dir : splitPath(pathEnv))
-        {
-            if (!std::filesystem::exists(dir))
-                continue;
+      if (!std::filesystem::exists(dir))
+        continue;
 
-            for (const auto &entry : std::filesystem::directory_iterator(dir))
-            {
-                if (!entry.is_regular_file())
-                    continue;
+      for (const auto &entry : std::filesystem::directory_iterator(dir))
+      {
+        if (!entry.is_regular_file())
+          continue;
 
-                std::string name = entry.path().filename().string();
-                if (name.rfind(prefix, 0) == 0 && isExecutable(entry.path().string()))
-                    matches.push_back(name);
-            }
-        }
+        std::string name = entry.path().filename().string();
+        if (name.rfind(prefix, 0) == 0 && isExecutable(entry.path().string()))
+          matches.push_back(name);
+      }
     }
+  }
 
-    if (matches.empty())
-    {
-        std::cout << '\a' << std::flush; // beep
-        tabPressedOnce = false;
-        return nullptr;
-    }
+  if (matches.empty())
+  {
+    std::cout << '\a' << std::flush; // beep
+    tabPressedOnce = false;
+    return nullptr;
+  }
 
-    // Remove duplicates and sort
-    std::sort(matches.begin(), matches.end());
-    matches.erase(std::unique(matches.begin(), matches.end()), matches.end());
+  // Remove duplicates and sort
+  std::sort(matches.begin(), matches.end());
+  matches.erase(std::unique(matches.begin(), matches.end()), matches.end());
 
-    std::string lcp = longestCommonPrefix(matches);
+  std::string lcp = longestCommonPrefix(matches);
 
-    // -------- Single match --------
-    if (matches.size() == 1)
-    {
-        std::string completed = matches[0];
+  // -------- Single match --------
+  if (matches.size() == 1)
+  {
+    std::string completed = matches[0];
 
-        // Append space only if user typed full match
-            completed += " ";
+    // Append space only if user typed full match
+    completed += " ";
 
-        std::string before = std::string(rl_line_buffer, start);
-        std::string after  = std::string(rl_line_buffer + end);
+    std::string before = std::string(rl_line_buffer, start);
+    std::string after = std::string(rl_line_buffer + end);
 
-        std::string newLine = before + completed + after;
-        rl_replace_line(newLine.c_str(), 0);
-        rl_point = before.size() + completed.size();
-        rl_redisplay();
-
-        tabPressedOnce = false;
-        return nullptr;
-    }
-
-    // -------- Extend token if possible (LCP) --------
-    if (lcp.size() > prefix.size())
-    {
-        std::string before = std::string(rl_line_buffer, start);
-        std::string after  = std::string(rl_line_buffer + end);
-
-        std::string newLine = before + lcp + after;
-        rl_replace_line(newLine.c_str(), 0);
-        rl_point = before.size() + lcp.size();
-        rl_redisplay();
-
-        tabPressedOnce = false;
-        return nullptr;
-    }
-
-    // -------- Ambiguous: first TAB rings bell --------
-    if (!tabPressedOnce)
-    {
-        std::cout << '\a' << std::flush; // beep
-        tabPressedOnce = true;
-        return nullptr;
-    }
-
-    // -------- Second TAB: print options --------
-    std::cout << "\n";
-    for (size_t i = 0; i < matches.size(); ++i)
-    {
-        std::cout << matches[i];
-        if (i + 1 < matches.size())
-            std::cout << "  ";
-    }
-    std::cout << "\n";
-
-    rl_on_new_line();
+    std::string newLine = before + completed + after;
+    rl_replace_line(newLine.c_str(), 0);
+    rl_point = before.size() + completed.size();
     rl_redisplay();
 
     tabPressedOnce = false;
     return nullptr;
-}
+  }
 
+  // -------- Extend token if possible (LCP) --------
+  if (lcp.size() > prefix.size())
+  {
+    std::string before = std::string(rl_line_buffer, start);
+    std::string after = std::string(rl_line_buffer + end);
+
+    std::string newLine = before + lcp + after;
+    rl_replace_line(newLine.c_str(), 0);
+    rl_point = before.size() + lcp.size();
+    rl_redisplay();
+
+    tabPressedOnce = false;
+    return nullptr;
+  }
+
+  // -------- Ambiguous: first TAB rings bell --------
+  if (!tabPressedOnce)
+  {
+    std::cout << '\a' << std::flush; // beep
+    tabPressedOnce = true;
+    return nullptr;
+  }
+
+  // -------- Second TAB: print options --------
+  std::cout << "\n";
+  for (size_t i = 0; i < matches.size(); ++i)
+  {
+    std::cout << matches[i];
+    if (i + 1 < matches.size())
+      std::cout << "  ";
+  }
+  std::cout << "\n";
+
+  rl_on_new_line();
+  rl_redisplay();
+
+  tabPressedOnce = false;
+  return nullptr;
+}
 
 int main()
 {
