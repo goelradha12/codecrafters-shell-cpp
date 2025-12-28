@@ -372,7 +372,7 @@ int main()
 
     // using readline instead of getline, to handle key binding: special characters
     // std::getline(std::cin, userInput);
-    rl_attempted_completion_function = command_completion; // on tab, set default function as our own
+    rl_attempted_completion_function = command_completion; // on tab, set our function as default function
     char *input = readline("$ ");
     std::string userInput(input);
     free(input);
