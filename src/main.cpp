@@ -7,9 +7,11 @@
 #include <sstream>
 #include <algorithm>
 #include <filesystem>
-#include <fstream> // REQUIRED for std::ofstream
-#include <readline/readline.h>
+#include <fstream>             // REQUIRED for std::ofstream
+#include <readline/readline.h> // required for readline
 #include <readline/history.h>
+#include <dirent.h> // required for directory related commands
+#include <cstring>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -19,6 +21,8 @@
 #endif
 namespace fs = std::filesystem;
 const std::vector<std::string> builtin_cmds = {"exit", "echo", "type", "pwd", "cd"};
+static int tab_count = 0; // tab count means no. of regular <tab> clicks
+static std::string last_prefix;
 
 struct Redirection
 {
@@ -59,6 +63,34 @@ bool isExecutable(const std::string &path)
     return false; // not a regular file
   }
   return access(path.c_str(), X_OK) == 0;
+}
+
+void collectPathMatches(const std::string &prefix,
+                        std::vector<std::string> &matches)
+{
+  const char *pathEnv = getenv("PATH");
+  if (!pathEnv)
+    return;
+
+  for (const auto &dir : splitPath(pathEnv))
+  {
+    DIR *dp = opendir(dir.c_str());
+    if (!dp)
+      continue;
+
+    struct dirent *entry;
+    while ((entry = readdir(dp)) != nullptr)
+    {
+      std::string name(entry->d_name);
+      if (name.rfind(prefix, 0) == 0)
+      {
+        std::string full = dir + "/" + name;
+        if (isExecutable(full))
+          matches.push_back(name);
+      }
+    }
+    closedir(dp);
+  }
 }
 
 void differentiateCmdAndArgs(const std::string &userInput,
@@ -238,36 +270,94 @@ void restoreRedirectionsForBuiltins(StreamBackup &backup)
   std::cerr.rdbuf(backup.cerrBuf);
 }
 
-char *command_generator(const char *text, int state) {
-  // ref: https://prateek.page/post/gnu-readline-for-tab-autocomplete-and-bash-like-history/
+// ref: https://prateek.page/post/gnu-readline-for-tab-autocomplete-and-bash-like-history/
+char *command_generator(const char *text, int state)
+{
   static std::vector<std::string> matches;
-  static size_t match_index = 0;
+  static size_t index;
 
-  if (state == 0) {
+  if (state == 0)
+  {
     matches.clear();
-    match_index = 0;
+    index = 0;
 
-    std::string textstr(text);
-    for (auto word : builtin_cmds) {
-      if (word.size() >= textstr.size() &&
-          word.compare(0, textstr.size(), textstr) == 0) {
-        matches.push_back(word);
-      }
+    std::string prefix(text);
+
+    // built-ins
+    for (const auto &cmd : builtin_cmds)
+    {
+      if (cmd.rfind(prefix, 0) == 0)
+        matches.push_back(cmd);
     }
+
+    // external executables
+    collectPathMatches(prefix, matches);
+
+    std::sort(matches.begin(), matches.end());
+    matches.erase(std::unique(matches.begin(), matches.end()),
+                  matches.end());
   }
 
-  if (match_index >= matches.size()) {
+  if (index >= matches.size())
     return nullptr;
-  } else {
-    return strdup(matches[match_index++].c_str());
+
+  return strdup(matches[index++].c_str());
+}
+
+char **command_completion(const char *text, int start, int end)
+{
+  rl_attempted_completion_over = 1;
+
+  std::string prefix(text);
+  tab_count = (prefix == last_prefix) ? tab_count + 1 : 1;
+  last_prefix = prefix;
+
+  std::vector<std::string> matches;
+
+  // built-ins
+  for (const auto &cmd : builtin_cmds)
+    if (cmd.rfind(prefix, 0) == 0)
+      matches.push_back(cmd);
+
+  // PATH executables
+  collectPathMatches(prefix, matches); // send text to find and get all matches to it
+
+  std::sort(matches.begin(), matches.end());
+  matches.erase(std::unique(matches.begin(), matches.end()),
+                matches.end());
+
+  if (matches.empty())
+    return nullptr;
+
+  // ✅ SINGLE MATCH → autocomplete
+  if (matches.size() == 1)
+  {
+    tab_count = 0;
+    char **result = (char **)malloc(sizeof(char *) * 2);
+    result[0] = strdup(matches[0].c_str());
+    result[1] = nullptr;
+    return result;
   }
-}
 
-char **command_completion(const char *text, int start, int end) {
-  rl_attempted_completion_over = 1; // don't go further with defaults of readline tab handling
-  return rl_completion_matches(text, command_generator); // automatically send required params to above functions
-}
+  // MULTIPLE MATCHES
+  if (tab_count == 1)
+  {
+    std::cout << "\x07" << std::flush;
+    return nullptr;
+  }
 
+  // SECOND TAB → print list
+  std::cout << "\n";
+  for (const auto &m : matches)
+    std::cout << m << "  ";
+  std::cout << "\n";
+
+  rl_on_new_line();
+  rl_replace_line(prefix.c_str(), 0);
+  rl_redisplay();
+
+  return nullptr;
+}
 
 int main()
 {
@@ -278,14 +368,13 @@ int main()
   while (1)
   {
 
-    std::cout << "$ ";
+    // std::cout << "$ "; no need of this as it is in readline now
 
-    
     // using readline instead of getline, to handle key binding: special characters
     // std::getline(std::cin, userInput);
     rl_attempted_completion_function = command_completion; // on tab, set default function as our own
-    char* input = readline("");
-    std::string userInput(input);  
+    char *input = readline("$ ");
+    std::string userInput(input);
     free(input);
 
     // handle single quotes in the userInput
@@ -369,7 +458,7 @@ int main()
       continue;
     }
     else if (userCommand == "cd")
-    { 
+    {
       auto backup = applyRedirectionsForBuiltins(redirections);
       std::string path;
 
