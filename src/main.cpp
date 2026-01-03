@@ -623,6 +623,10 @@ void executeCommand(const Command &cmd)
       const char *path = userArgs[1].c_str();
       read_history(path); // calling inbuilt function from readline/history
     }
+    else if (userArgs.size() >=2 && userArgs[0] == "-w")
+    {
+      write_history(userArgs[1].c_str()); // path is given
+    }
     else
     {
       HIST_ENTRY **hist = history_list();
