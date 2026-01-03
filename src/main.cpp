@@ -31,6 +31,24 @@ struct Redirection
   bool append; // true for >> or 2>>
 };
 
+struct Command // a single command
+{
+  std::string name;
+  std::vector<std::string> args;
+  std::vector<Redirection> redirs;
+  Command(std::string name, std::vector<std::string> args, std::vector<Redirection> redirs) : name(name), args(args), redirs(redirs) {}
+};
+
+bool isBuiltin(const Command &cmd)
+{
+  if (std::find(builtin_cmds.begin(), builtin_cmds.end(), cmd.name) != builtin_cmds.end())
+  {
+    return true;
+  }
+  else
+    return false;
+}
+
 std::vector<std::string> splitPath(const std::string &path)
 {
   std::vector<std::string> dirs;
@@ -237,6 +255,49 @@ bool extractRedirections(
 
   args = std::move(cleanedArgs);
   return true;
+}
+
+std::vector<std::string> splitPipeline(const std::string &input)
+{
+  // split user input according to pipes
+  std::vector<std::string> parts;
+  std::string current;
+
+  bool inSingleQuote = false;
+  bool inDoubleQuote = false;
+
+  for (size_t i = 0; i < input.size(); ++i)
+  {
+    char c = input[i];
+
+    if (c == '\'' && !inDoubleQuote)
+    {
+      inSingleQuote = !inSingleQuote;
+      current += c;
+      continue;
+    }
+
+    if (c == '"' && !inSingleQuote)
+    {
+      inDoubleQuote = !inDoubleQuote;
+      current += c;
+      continue;
+    }
+
+    if (c == '|' && !inSingleQuote && !inDoubleQuote)
+    {
+      parts.push_back(current);
+      current.clear();
+      continue;
+    }
+
+    current += c;
+  }
+
+  if (!current.empty())
+    parts.push_back(current);
+
+  return parts;
 }
 
 struct StreamBackup
@@ -453,77 +514,51 @@ char **command_completion(const char *text, int start, int end)
   return nullptr;
 }
 
-int main()
+void executeCommand(const Command &cmd)
 {
-  // Flush after every std::cout / std:cerr
-  std::cout << std::unitbuf;
-  std::cerr << std::unitbuf;
 
-  while (1)
+  std::string userCommand = cmd.name;
+  std::vector<std::string> userArgs = cmd.args;
+  std::vector<Redirection> redirections = cmd.redirs;
+
+  auto backup = applyRedirectionsForBuiltins(redirections);
+
+  if (userCommand == "echo")
   {
-
-    // std::cout << "$ "; no need of this as it is in readline now
-
-    // using readline instead of getline, to handle key binding: special characters
-    // std::getline(std::cin, userInput);
-    rl_attempted_completion_function = command_completion; // on tab, set our function as default function
-    char *input = readline("$ ");
-    std::string userInput(input);
-    free(input);
-
-    // handle single quotes in the userInput
-    // differentiate command and arguments
-    std::string userCommand;
-    std::vector<std::string> userArgs;
-    differentiateCmdAndArgs(userInput, userCommand, userArgs); // function to add required in these strings
-
-    std::vector<Redirection> redirections;
-    extractRedirections(userArgs, redirections);
-
-    // std::cout<<userInput<< userCommand<<std::endl;
-    // for(auto x: redirections)
-    // std::cout<<x.append<<" "<<x.filePath<<" "<<x.targetFd<<";";
-
-    if (userCommand == "exit") // exit userInput should terminate the terminal
-      break;
-    else if (userCommand == "echo") // echo userInput printing values
+    for (size_t i = 0; i < userArgs.size(); ++i)
     {
-      auto backup = applyRedirectionsForBuiltins(redirections);
-
-      for (size_t i = 0; i < userArgs.size(); ++i)
-      {
-        std::cout << userArgs[i];
-        if (i + 1 < userArgs.size())
-          std::cout << " ";
-      }
-      std::cout << std::endl;
-
-      restoreRedirectionsForBuiltins(backup);
-      continue;
+      std::cout << userArgs[i];
+      if (i + 1 < userArgs.size())
+        std::cout << " ";
     }
-    else if (userCommand == "type")
+    std::cout << std::endl;
+  }
+  else if (userCommand == "type")
+  {
+    if (userArgs.empty())
     {
-      // Builtins
-      if (std::find(builtin_cmds.begin(), builtin_cmds.end(), userArgs[0]) != builtin_cmds.end())
-      {
-        std::cout << userArgs[0] << " is a shell builtin" << std::endl;
-        continue;
-      }
+      std::cerr << "type: missing operand\n";
+      restoreRedirectionsForBuiltins(backup);
+      return;
+    }
 
+    if (std::find(builtin_cmds.begin(), builtin_cmds.end(), userArgs[0]) != builtin_cmds.end())
+    {
+      std::cout << userArgs[0] << " is a shell builtin\n";
+    }
+    else
+    {
       const char *pathEnv = getenv("PATH");
       bool found = false;
 
       if (pathEnv)
       {
-        std::vector<std::string> paths = splitPath(pathEnv);
-
-        for (const std::string &dir : paths)
+        for (const auto &dir : splitPath(pathEnv))
         {
           std::string fullPath = dir + "/" + userArgs[0];
-
           if (isExecutable(fullPath))
           {
-            std::cout << userArgs[0] << " is " << fullPath << std::endl;
+            std::cout << userArgs[0] << " is " << fullPath << "\n";
             found = true;
             break;
           }
@@ -531,226 +566,204 @@ int main()
       }
 
       if (!found)
-      {
-        std::cout << userArgs[0] << ": not found" << std::endl;
-      }
+        std::cout << userArgs[0] << ": not found\n";
     }
-    else if (userCommand == "pwd")
+  }
+  else if (userCommand == "pwd")
+  {
+    std::cout << fs::current_path().string() << "\n";
+  }
+  else if (userCommand == "cd")
+  {
+    std::string path;
+
+    if (userArgs.empty())
     {
-      auto backup = applyRedirectionsForBuiltins(redirections);
-
-      try
+      const char *home = getenv("HOME");
+      if (!home)
       {
-        std::cout << std::filesystem::current_path().string() << std::endl;
+        std::cerr << "cd: HOME not set\n";
+        restoreRedirectionsForBuiltins(backup);
+        return;
       }
-      catch (...)
-      {
-        std::cerr << "pwd: error retrieving current directory\n";
-      }
-
-      restoreRedirectionsForBuiltins(backup);
-      continue;
-    }
-    else if (userCommand == "cd")
-    {
-      auto backup = applyRedirectionsForBuiltins(redirections);
-      std::string path;
-
-      // Case 1: cd with no arguments → HOME
-      if (userArgs.empty())
-      {
-        const char *home = std::getenv("HOME"); // check env here
-        if (!home)
-        {
-          std::cerr << "cd: HOME not set\n";
-        }
-        path = home;
-      }
-      else
-      {
-        // Only first argument is used for cd
-        path = userArgs[0];
-      }
-
-      // Case 2: ~ expansion (outside quotes only; quotes already stripped)
-      if (!path.empty() && path[0] == '~')
-      {
-        const char *home = std::getenv("HOME");
-        if (!home)
-        {
-          std::cerr << "cd: HOME not set\n";
-        }
-        path.replace(0, 1, home);
-      }
-
-      try
-      {
-        fs::current_path(path);
-      }
-      catch (const fs::filesystem_error &)
-      {
-        std::cerr << "cd: " << path << ": No such file or directory" << std::endl;
-      }
-      restoreRedirectionsForBuiltins(backup);
-      continue;
+      path = home;
     }
     else
     {
-      const char *pathEnv = getenv("PATH");
-      bool found = false;
+      path = userArgs[0];
+    }
 
-      if (userCommand.empty())
-        continue;
-
-      if (pathEnv)
+    if (!path.empty() && path[0] == '~')
+    {
+      const char *home = getenv("HOME");
+      if (!home)
       {
-        auto paths = splitPath(pathEnv);
-
-        for (const auto &dir : paths)
-        {
-#ifdef _WIN32
-          std::string fullPath = dir + "\\" + userCommand + ".exe";
-#else
-          std::string fullPath = dir + "/" + userCommand;
-#endif
-
-          if (!isExecutable(fullPath))
-            continue;
-
-          found = true;
-
-#ifdef _WIN32
-          // -------- Windows execution --------
-          std::string cmdLine = userCommand;
-          for (const auto &arg : userArgs)
-            cmdLine += " " + arg;
-
-          std::vector<char> cmdLineBuf(cmdLine.begin(), cmdLine.end());
-          cmdLineBuf.push_back('\0');
-
-          STARTUPINFOA si{};
-          PROCESS_INFORMATION pi{};
-          si.cb = sizeof(si);
-
-          // Default handles
-          si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-          si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-
-          std::vector<HANDLE> openedHandles;
-          bool redirFailed = false;
-
-          // Apply redirections
-          for (const auto &r : redirections)
-          {
-            DWORD creation = r.append ? OPEN_ALWAYS : CREATE_ALWAYS;
-
-            HANDLE hFile = CreateFileA(
-                r.filePath.c_str(),
-                GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                nullptr,
-                creation,
-                FILE_ATTRIBUTE_NORMAL,
-                nullptr);
-
-            if (hFile == INVALID_HANDLE_VALUE)
-            {
-              std::cerr << "Cannot open file: " << r.filePath << "\n";
-              redirFailed = true;
-              break;
-            }
-
-            if (r.append)
-              SetFilePointer(hFile, 0, nullptr, FILE_END);
-
-            if (r.targetFd == 1)
-              si.hStdOutput = hFile;
-            else if (r.targetFd == 2)
-              si.hStdError = hFile;
-
-            openedHandles.push_back(hFile);
-          }
-
-          if (!redirFailed)
-          {
-            si.dwFlags |= STARTF_USESTDHANDLES;
-
-            if (!CreateProcessA(
-                    nullptr,
-                    cmdLineBuf.data(),
-                    nullptr,
-                    nullptr,
-                    TRUE, // inherit handles
-                    0,
-                    nullptr,
-                    nullptr,
-                    &si,
-                    &pi))
-            {
-              std::cerr << "CreateProcess failed\n";
-            }
-            else
-            {
-              WaitForSingleObject(pi.hProcess, INFINITE);
-              CloseHandle(pi.hProcess);
-              CloseHandle(pi.hThread);
-            }
-          }
-
-          // Cleanup
-          for (HANDLE h : openedHandles)
-            CloseHandle(h);
-
-#else
-          // -------- Unix execution --------
-          std::vector<char *> argv;
-          argv.push_back(const_cast<char *>(userCommand.c_str()));
-
-          for (auto &arg : userArgs)
-            argv.push_back(const_cast<char *>(arg.c_str()));
-
-          argv.push_back(nullptr);
-
-          pid_t pid = fork();
-          if (pid == 0)
-          {
-            // ----- APPLY REDIRECTIONS -----
-            for (const auto &r : redirections)
-            {
-              int flags = O_WRONLY | O_CREAT |
-                          (r.append ? O_APPEND : O_TRUNC);
-
-              int fd = open(r.filePath.c_str(), flags, 0644);
-              if (fd < 0)
-              {
-                perror(r.filePath.c_str());
-                _exit(1);
-              }
-
-              if (dup2(fd, r.targetFd) < 0)
-              {
-                perror("dup2");
-                _exit(1);
-              }
-
-              close(fd);
-            }
-
-            execv(fullPath.c_str(), argv.data());
-            perror("execv");
-            _exit(1);
-          }
-          else
-          {
-            wait(nullptr);
-          }
-#endif
-          break;
-        }
+        std::cerr << "cd: HOME not set\n";
+        restoreRedirectionsForBuiltins(backup);
+        return;
       }
+      path.replace(0, 1, home);
+    }
 
-      if (!found)
-        std::cout << userCommand << ": command not found\n";
+    try
+    {
+      fs::current_path(path);
+    }
+    catch (...)
+    {
+      std::cerr << "cd: " << path << ": No such file or directory\n";
     }
   }
+
+  restoreRedirectionsForBuiltins(backup);
+}
+
+void executeExternal(const Command &cmd)
+{
+#ifdef _WIN32
+  /* ================= WINDOWS ================= */
+
+  std::string commandLine = cmd.name;
+  for (const auto &arg : cmd.args)
+  {
+    commandLine += " ";
+    commandLine += arg;
+  }
+
+  STARTUPINFOA si{};
+  PROCESS_INFORMATION pi{};
+  si.cb = sizeof(si);
+
+  if (!CreateProcessA(
+          nullptr,
+          commandLine.data(), // must be mutable
+          nullptr,
+          nullptr,
+          FALSE,
+          0,
+          nullptr,
+          nullptr,
+          &si,
+          &pi))
+  {
+    std::cerr << cmd.name << ": command not found\n";
+    return;
+  }
+
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  CloseHandle(pi.hProcess);
+  CloseHandle(pi.hThread);
+
+#else
+  /* ================= POSIX ================= */
+
+  pid_t pid = fork();
+
+  if (pid == 0)
+  {
+    // Child process
+
+    // Apply redirections
+    for (const auto &r : cmd.redirs)
+    {
+      int flags = O_CREAT | (r.append ? O_APPEND : O_TRUNC) | O_WRONLY;
+      int fd = open(r.filePath.c_str(), flags, 0644);
+
+      if (fd < 0)
+      {
+        perror("open");
+        exit(1);
+      }
+
+      dup2(fd, r.targetFd);
+      close(fd);
+    }
+
+    // Build argv
+    std::vector<char *> argv;
+    argv.push_back(const_cast<char *>(cmd.name.c_str()));
+    for (const auto &arg : cmd.args)
+      argv.push_back(const_cast<char *>(arg.c_str()));
+    argv.push_back(nullptr);
+
+    execvp(argv[0], argv.data());
+
+    // Only reached on failure
+    std::cerr << cmd.name << ": command not found\n";
+    exit(127);
+  }
+  else if (pid > 0)
+  {
+    int status;
+    waitpid(pid, &status, 0);
+  }
+  else
+  {
+    perror("fork");
+  }
+
+#endif
+}
+
+int main()
+{
+  // Flush after every write (important for shell behavior)
+  std::cout << std::unitbuf;
+  std::cerr << std::unitbuf;
+
+#ifndef _WIN32
+  // Enable custom tab completion
+  rl_attempted_completion_function = command_completion;
+#endif
+
+  while (true)
+  {
+    std::string userInput;
+
+#ifndef _WIN32
+    char *input = readline("$ ");
+    if (!input) // Ctrl+D (EOF)
+    {
+      std::cout << "\n";
+      break;
+    }
+
+    userInput = input;
+    free(input);
+
+    if (!userInput.empty())
+      add_history(userInput.c_str());
+#else
+    std::cout << "$ ";
+    if (!std::getline(std::cin, userInput))
+      break;
+#endif
+
+    // Ignore empty input
+    if (userInput.empty())
+      continue;
+
+    // Parse command + arguments
+    std::string userCommand;
+    std::vector<std::string> userArgs;
+    differentiateCmdAndArgs(userInput, userCommand, userArgs);
+
+    // Extract redirections
+    std::vector<Redirection> redirections;
+    extractRedirections(userArgs, redirections);
+
+    // Exit builtin handled here (correct design choice)
+    if (userCommand == "exit")
+      break;
+
+    Command cmd(userCommand, userArgs, redirections);
+
+    // Execute builtin (external commands come later)
+    if (isBuiltin(cmd))
+      executeCommand(cmd);
+    else
+      executeExternal(cmd);
+  }
+
+  return 0;
 }
