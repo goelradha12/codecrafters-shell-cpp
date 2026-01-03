@@ -904,7 +904,15 @@ int main()
 
       // Exit builtin handled here (correct design choice)
       if (userCommand == "exit")
+      {
+        // save history if a env file path for history is given
+        const char *histfile = getenv("HISTFILE");
+        if (histfile && *histfile)
+        {
+          write_history(histfile);
+        }
         break;
+      }
 
       Command cmd(userCommand, userArgs, redirections);
 
