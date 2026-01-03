@@ -723,75 +723,73 @@ void executePipeline(const std::vector<std::string> &pipeline)
       perror("pipe");
       return;
     }
-    // pipes[i][0]  → read end
-    // pipes[i][1]  → write end
-    // the child will be able to send stuff to the write-end of the pipe, and the parent will get it off the read-end.
+  }
+  // pipes[i][0]  → read end
+  // pipes[i][1]  → write end
+  // the child will be able to send stuff to the write-end of the pipe, and the parent will get it off the read-end.
 
-    for (int i = 0; i < n; i++)
+  for (int i = 0; i < n; i++)
+  {
+    // go through each command
+    pid_t pid = fork(); // create a child process
+
+    if (pid == 0)
     {
-      // go through each command
-      pid_t pid = fork(); // create a child process
+      // child process created
 
-      if (pid == 0)
+      if (i > 0)
       {
-        // child process created
-
-        if (i > 0)
-        {
-          dup2(pipes[i - 1][0], STDIN_FILENO); // first command will recieve input from user, so, excluded
-        }
-
-        if (i < n - 1)
-        {
-          dup2(pipes[i][1], STDOUT_FILENO); // Last command will give output on termial, so, excluded
-        }
-
-        for (auto &p : pipes) // close all pipes FD in child, as child process also shares pipes from parent
-        {
-          close(p[0]);
-          close(p[1]);
-        }
-
-        std::string userCommand;
-        std::vector<std::string> userArgs;
-        differentiateCmdAndArgs(pipeline[i], userCommand, userArgs);
-
-        // Extract redirections
-        std::vector<Redirection> redirections;
-        extractRedirections(userArgs, redirections);
-
-        Command cmd(userCommand, userArgs, redirections); // one cmd created from string
-        // Execute builtin or external
-        if (isBuiltin(cmd))
-        {
-          executeCommand(cmd);
-          _exit(0); // terminaate child process
-        }
-        else
-        {
-          executeExternal(cmd);
-          _exit(0);
-        }
+        dup2(pipes[i - 1][0], STDIN_FILENO); // first command will recieve input from user, so, excluded
       }
 
-     
-    }
-  }
+      if (i < n - 1)
+      {
+        dup2(pipes[i][1], STDOUT_FILENO); // Last command will give output on termial, so, excluded
+      }
 
-   // -------- PARENT --------
-
-      // Close all pipe FDs
-      for (auto &p : pipes)
+      for (auto &p : pipes) // close all pipes FD in child, as child process also shares pipes from parent
       {
         close(p[0]);
         close(p[1]);
       }
 
-      // Wait for all children
-      for (int i = 0; i < n; i++)
+      std::string userCommand;
+      std::vector<std::string> userArgs;
+      differentiateCmdAndArgs(pipeline[i], userCommand, userArgs);
+
+      // Extract redirections
+      std::vector<Redirection> redirections;
+      extractRedirections(userArgs, redirections);
+
+      Command cmd(userCommand, userArgs, redirections); // one cmd created from string
+      // Execute builtin or external
+      if (isBuiltin(cmd))
       {
-        wait(nullptr);
+        executeCommand(cmd);
+        _exit(0); // terminaate child process
       }
+      else
+      {
+        executeExternal(cmd);
+        _exit(0);
+      }
+    }
+  }
+
+  // -------- PARENT --------
+
+  // Close all pipe FDs
+  for (auto &p : pipes)
+  {
+    close(p[0]);
+    close(p[1]);
+  }
+
+  // Wait for all children
+  for (int i = 0; i < n; i++)
+  {
+    wait(nullptr);
+  }
 #endif
 }
 int main()
