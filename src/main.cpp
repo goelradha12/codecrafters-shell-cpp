@@ -12,6 +12,7 @@
 #include <readline/history.h>
 #include <dirent.h> // required for directory related commands
 #include <cstring>
+#include <array>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -705,6 +706,94 @@ void executeExternal(const Command &cmd)
 #endif
 }
 
+void executePipeline(const std::vector<std::string> &pipeline)
+{
+#ifdef _WIN32
+  return;
+
+#else
+  int n = pipeline.size();
+  std::vector<std::array<int, 2>> pipes(n - 1); // one pipe needs 2 values. We need n-1 pipes for n commands
+
+  for (int i = 0; i < n - 1; i++)
+  {
+    // pipes[i].data() returns a pointer to the first element of the array (int*), which is exactly what pipe() requires.
+    if (pipe(pipes[i].data()) < 0)
+    {
+      perror("pipe");
+      return;
+    }
+    // pipes[i][0]  → read end
+    // pipes[i][1]  → write end
+    // the child will be able to send stuff to the write-end of the pipe, and the parent will get it off the read-end.
+
+    for (int i = 0; i < n; i++)
+    {
+      // go through each command
+      pid_t pid = fork(); // create a child process
+
+      if (pid == 0)
+      {
+        // child process created
+
+        if (i > 0)
+        {
+          dup2(pipes[i - 1][0], STDIN_FILENO); // first command will recieve input from user, so, excluded
+        }
+
+        if (i < n - 1)
+        {
+          dup2(pipes[i][1], STDOUT_FILENO); // Last command will give output on termial, so, excluded
+        }
+
+        for (auto &p : pipes) // close all pipes FD in child, as child process also shares pipes from parent
+        {
+          close(p[0]);
+          close(p[1]);
+        }
+
+        std::string userCommand;
+        std::vector<std::string> userArgs;
+        differentiateCmdAndArgs(pipeline[i], userCommand, userArgs);
+
+        // Extract redirections
+        std::vector<Redirection> redirections;
+        extractRedirections(userArgs, redirections);
+
+        Command cmd(userCommand, userArgs, redirections); // one cmd created from string
+        // Execute builtin or external
+        if (isBuiltin(cmd))
+        {
+          executeCommand(cmd);
+          _exit(0); // terminaate child process
+        }
+        else
+        {
+          executeExternal(cmd);
+          _exit(0);
+        }
+      }
+
+     
+    }
+  }
+
+   // -------- PARENT --------
+
+      // Close all pipe FDs
+      for (auto &p : pipes)
+      {
+        close(p[0]);
+        close(p[1]);
+      }
+
+      // Wait for all children
+      for (int i = 0; i < n; i++)
+      {
+        wait(nullptr);
+      }
+#endif
+}
 int main()
 {
   // Flush after every write (important for shell behavior)
@@ -743,27 +832,37 @@ int main()
     if (userInput.empty())
       continue;
 
-    // Parse command + arguments
-    std::string userCommand;
-    std::vector<std::string> userArgs;
-    differentiateCmdAndArgs(userInput, userCommand, userArgs);
+    // distribute input as per pipeline
+    std::vector<std::string> pipeline = splitPipeline(userInput);
 
-    // Extract redirections
-    std::vector<Redirection> redirections;
-    extractRedirections(userArgs, redirections);
+    if (pipeline.size() > 1) // 2 or more commands in pipe
+    {
+      executePipeline(pipeline);
+    }
+    else // single or no command
+    {
 
-    // Exit builtin handled here (correct design choice)
-    if (userCommand == "exit")
-      break;
+      // Parse command + arguments
+      std::string userCommand;
+      std::vector<std::string> userArgs;
+      differentiateCmdAndArgs(userInput, userCommand, userArgs);
 
-    Command cmd(userCommand, userArgs, redirections);
+      // Extract redirections
+      std::vector<Redirection> redirections;
+      extractRedirections(userArgs, redirections);
 
-    // Execute builtin (external commands come later)
-    if (isBuiltin(cmd))
-      executeCommand(cmd);
-    else
-      executeExternal(cmd);
+      // Exit builtin handled here (correct design choice)
+      if (userCommand == "exit")
+        break;
+
+      Command cmd(userCommand, userArgs, redirections);
+
+      // Execute builtin (external commands come later)
+      if (isBuiltin(cmd))
+        executeCommand(cmd);
+      else
+        executeExternal(cmd);
+    }
   }
-
   return 0;
 }
