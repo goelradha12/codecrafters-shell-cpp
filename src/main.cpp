@@ -23,6 +23,7 @@
 namespace fs = std::filesystem;
 const std::vector<std::string> builtin_cmds = {"exit", "echo", "type", "pwd", "cd", "history"};
 static int tab_count = 0; // tab count means no. of regular <tab> clicks
+static int session_history_start = 0; // maintain number of history in memory
 static std::string last_prefix;
 
 struct Redirection
@@ -627,6 +628,14 @@ void executeCommand(const Command &cmd)
     {
       write_history(userArgs[1].c_str()); // path is given
     }
+    else if (userArgs.size() >=2 && userArgs[0] == "-a")
+    {
+      int newEntries = history_length - session_history_start;
+      if(newEntries>=0) {
+        append_history(newEntries, userArgs[1].c_str()); // append entries from the history to this file
+        session_history_start = history_length; // update
+      }
+    }
     else
     {
       HIST_ENTRY **hist = history_list();
@@ -835,6 +844,9 @@ int main()
 #ifndef _WIN32
   // Enable custom tab completion
   rl_attempted_completion_function = command_completion;
+  
+  using_history();
+  session_history_start = history_length; 
 #endif
 
   while (true)
