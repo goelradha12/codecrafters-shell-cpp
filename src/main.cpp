@@ -615,7 +615,17 @@ void executeCommand(const Command &cmd)
       std::cerr << "cd: " << path << ": No such file or directory\n";
     }
   }
+  else if (userCommand == "history")
+  {
+    HIST_ENTRY **hist = history_list();
+    if (!hist)
+      return;
 
+    for (int i = 0; hist[i] != nullptr; i++)
+    {
+      std::cout << i + 1 << " " << hist[i]->line << std::endl;
+    }
+  }
   restoreRedirectionsForBuiltins(backup);
 }
 
