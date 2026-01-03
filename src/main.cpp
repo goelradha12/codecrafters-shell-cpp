@@ -617,23 +617,33 @@ void executeCommand(const Command &cmd)
   }
   else if (userCommand == "history")
   {
-    HIST_ENTRY **hist = history_list();
-    if (!hist)
-      return;
-
-    int total = history_length; // total commands
-    int start = 0;              // default: from beginning
-
-    if (!userArgs.empty())
+    if (userArgs.size() == 2 && userArgs[0] == "-r")
     {
-      int reqCount = std::stoi(userArgs[0]);
-
-      if (reqCount < total)
-        start = total - reqCount;
+      // cmd: history -r <path> (access the file and append history to it)
+      const char *path = userArgs[1].c_str();
+      read_history(path); // calling inbuilt function from readline/history
     }
-    for (int i = start; hist[i] != nullptr; i++)
+    else
     {
-      std::cout << i + 1 << " " << hist[i]->line << std::endl;
+      HIST_ENTRY **hist = history_list();
+      if (!hist)
+        return;
+
+      int total = history_length; // total commands
+      int start = 0;
+      if (userArgs.size() == 1)
+      {
+        if(!std::all_of(userArgs[0].begin(), userArgs[0].end(), ::isdigit)) return; // quick check if arg is a +ve number
+        int reqCount = std::stoi(userArgs[0]); // if required history count is given cmd: history 3
+
+        if (reqCount < total)
+          start = total - reqCount;
+      }
+
+      for (int i = start; hist[i] != nullptr; i++)
+      {
+        std::cout << i + 1 << " " << hist[i]->line << std::endl;
+      }
     }
   }
   restoreRedirectionsForBuiltins(backup);
