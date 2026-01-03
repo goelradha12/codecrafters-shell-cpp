@@ -621,7 +621,17 @@ void executeCommand(const Command &cmd)
     if (!hist)
       return;
 
-    for (int i = 0; hist[i] != nullptr; i++)
+    int total = history_length; // total commands
+    int start = 0;              // default: from beginning
+
+    if (!userArgs.empty())
+    {
+      int reqCount = std::stoi(userArgs[0]);
+
+      if (reqCount < total)
+        start = total - reqCount;
+    }
+    for (int i = start; hist[i] != nullptr; i++)
     {
       std::cout << i + 1 << " " << hist[i]->line << std::endl;
     }
