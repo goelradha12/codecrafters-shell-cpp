@@ -22,7 +22,7 @@
 #endif
 namespace fs = std::filesystem;
 const std::vector<std::string> builtin_cmds = {"exit", "echo", "type", "pwd", "cd", "history"};
-static int tab_count = 0; // tab count means no. of regular <tab> clicks
+static int tab_count = 0;             // tab count means no. of regular <tab> clicks
 static int session_history_start = 0; // maintain number of history in memory
 static std::string last_prefix;
 
@@ -624,16 +624,17 @@ void executeCommand(const Command &cmd)
       const char *path = userArgs[1].c_str();
       read_history(path); // calling inbuilt function from readline/history
     }
-    else if (userArgs.size() >=2 && userArgs[0] == "-w")
+    else if (userArgs.size() >= 2 && userArgs[0] == "-w")
     {
       write_history(userArgs[1].c_str()); // path is given
     }
-    else if (userArgs.size() >=2 && userArgs[0] == "-a")
+    else if (userArgs.size() >= 2 && userArgs[0] == "-a")
     {
       int newEntries = history_length - session_history_start;
-      if(newEntries>=0) {
+      if (newEntries >= 0)
+      {
         append_history(newEntries, userArgs[1].c_str()); // append entries from the history to this file
-        session_history_start = history_length; // update
+        session_history_start = history_length;          // update
       }
     }
     else
@@ -646,7 +647,8 @@ void executeCommand(const Command &cmd)
       int start = 0;
       if (userArgs.size() == 1)
       {
-        if(!std::all_of(userArgs[0].begin(), userArgs[0].end(), ::isdigit)) return; // quick check if arg is a +ve number
+        if (!std::all_of(userArgs[0].begin(), userArgs[0].end(), ::isdigit))
+          return;                              // quick check if arg is a +ve number
         int reqCount = std::stoi(userArgs[0]); // if required history count is given cmd: history 3
 
         if (reqCount < total)
@@ -844,9 +846,14 @@ int main()
 #ifndef _WIN32
   // Enable custom tab completion
   rl_attempted_completion_function = command_completion;
-  
+
   using_history();
-  session_history_start = history_length; 
+  session_history_start = history_length;
+  const char *histfile = getenv("HISTFILE"); // if a history file is shared in env. Use it
+  if (histfile && *histfile)
+  {
+    read_history(histfile);
+  }
 #endif
 
   while (true)
