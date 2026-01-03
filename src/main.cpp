@@ -21,7 +21,7 @@
 #include <fcntl.h>    // open + O_* flags
 #endif
 namespace fs = std::filesystem;
-const std::vector<std::string> builtin_cmds = {"exit", "echo", "type", "pwd", "cd"};
+const std::vector<std::string> builtin_cmds = {"exit", "echo", "type", "pwd", "cd", "history"};
 static int tab_count = 0; // tab count means no. of regular <tab> clicks
 static std::string last_prefix;
 
